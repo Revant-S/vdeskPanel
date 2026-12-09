@@ -6,7 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"testing"
+
+	"golang.org/x/oauth2"
 
 	"vault/internal/drive/drivefake"
 	"vault/internal/plaintextcheck"
@@ -127,4 +130,41 @@ type failingTransport struct{}
 
 func (*failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("network is unreachable")
+}
+
+// rejectingSource answers like Google does for an expired or revoked refresh token.
+type rejectingSource struct {
+	rejected atomic.Bool
+	calls    atomic.Int32
+}
+
+func (s *rejectingSource) Token() (*oauth2.Token, error) {
+	s.calls.Add(1)
+	if s.rejected.Load() {
+		return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
+	}
+	return &oauth2.Token{AccessToken: "access"}, nil
+}
+
+func TestRejectedSignInIsNotRetriedAndClearsOnSuccess(t *testing.T) {
+	ctx := context.Background()
+	server := drivefake.New()
+	source := &rejectingSource{}
+	source.rejected.Store(true)
+	httpClient := server.HTTPClient()
+	httpClient.Transport = &oauth2.Transport{Source: source, Base: httpClient.Transport}
+	client, err := NewClient(ctx, testConfig(server), Deps{HTTPClient: httpClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.StartPageToken(ctx); !errors.Is(err, ErrSignInRejected) || !client.SignInRejected() {
+		t.Fatalf("got %v, rejected %v", err, client.SignInRejected())
+	}
+	if calls := source.calls.Load(); calls != 1 {
+		t.Fatalf("asked for a token %d times, want 1", calls)
+	}
+	source.rejected.Store(false)
+	if _, err := client.StartPageToken(ctx); err != nil || client.SignInRejected() {
+		t.Fatalf("after a new sign-in: %v, rejected %v", err, client.SignInRejected())
+	}
 }

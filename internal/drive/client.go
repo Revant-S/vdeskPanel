@@ -67,6 +67,7 @@ type Client struct {
 	logger         *slog.Logger
 	now            func() time.Time
 	lastContact    atomic.Int64
+	signInRejected atomic.Bool
 }
 
 func NewClient(ctx context.Context, cfg Config, deps Deps) (*Client, error) {
@@ -119,6 +120,11 @@ func (c *Client) LastContact() time.Time {
 
 func (c *Client) noteContact() {
 	c.lastContact.Store(c.now().UnixNano())
+}
+
+// SignInRejected is true from Google refusing the refresh token until a request succeeds.
+func (c *Client) SignInRejected() bool {
+	return c.signInRejected.Load()
 }
 
 func (c *Client) Budget() *Budget { return c.budget }

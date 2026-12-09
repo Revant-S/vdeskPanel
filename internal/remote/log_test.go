@@ -65,3 +65,27 @@ func TestLogUploadDrivesStoredWronglyIsRefusedAndRemoved(t *testing.T) {
 		t.Fatal("the wrongly stored commit was left on Drive")
 	}
 }
+
+func TestLogUploadsAPackLargerThanOneRequest(t *testing.T) {
+	ctx := context.Background()
+	fake := drivefake.New()
+	config := devicetest.FastDrive()
+	config.Endpoint, config.UploadEndpoint = fake.Endpoint(), fake.UploadEndpoint()
+	client, err := drive.NewClient(ctx, config, drive.Deps{HTTPClient: fake.HTTPClient()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := client.GenerateIDs(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := bytes.Repeat([]byte("sealed pack "), drive.MaxSmallFileSize/6)
+	log := &remote.Log{Client: client}
+	if created, err := log.CreateFile(ctx, journal.LogFile{DriveID: ids[0], FolderID: "root", Name: "p.vpack", Data: pack}); err != nil || !created {
+		t.Fatalf("created %v, err %v", created, err)
+	}
+	_, stored, exists := fake.File(ids[0])
+	if !exists || !bytes.Equal(stored, pack) {
+		t.Fatalf("Drive holds %d bytes, want the %d sent", len(stored), len(pack))
+	}
+}

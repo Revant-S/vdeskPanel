@@ -59,6 +59,10 @@ func NotBackedUp(files int, bytes string) (summary, body string) {
 	return "Vault: not backed up", fmt.Sprintf("%d files not backed up for 10 minutes · %s", files, bytes)
 }
 
+func SignInRejected(files int, bytes string) (summary, body string) {
+	return "Vault: sign in to Google again", fmt.Sprintf("Google rejected the vault's sign-in, so %d files (%s) are not backed up. Run vault signin.", files, bytes)
+}
+
 func ParentDeletedElsewhere(path, device string) (summary, body string) {
 	return "Vault", fmt.Sprintf("%s was in a folder deleted on %s. It is in the trash.", path, device)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	"vault/internal/auth"
 	"vault/internal/cache"
 	"vault/internal/crypto"
 	"vault/internal/devices"
@@ -33,6 +34,7 @@ type session struct {
 	vaultID   string
 	keyring   *crypto.Keyring
 	client    *drive.Client
+	tokens    *auth.SwitchableSource
 	folders   vaultlayout.Folders
 	index     *index.Store
 	cache     *cache.Cache

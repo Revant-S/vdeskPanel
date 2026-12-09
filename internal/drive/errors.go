@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"golang.org/x/oauth2"
 )
 
 var (
@@ -15,6 +17,7 @@ var (
 	ErrRateLimited          = errors.New("drive: rate limited")
 	ErrPageTokenExpired     = errors.New("drive: page token expired")
 	ErrUploadSessionExpired = errors.New("drive: upload session expired")
+	ErrSignInRejected       = errors.New("drive: Google rejected the sign-in")
 )
 
 const (
@@ -22,6 +25,13 @@ const (
 	reasonRateLimit     = "rateLimitExceeded"
 	reasonInvalid       = "invalid"
 )
+
+// isSignInRejected spots Google refusing the refresh token itself (expired or revoked), which
+// no retry can fix: only a new sign-in can.
+func isSignInRejected(err error) bool {
+	var retrieveErr *oauth2.RetrieveError
+	return errors.As(err, &retrieveErr) && retrieveErr.ErrorCode == "invalid_grant"
+}
 
 // APIError is a non-2xx answer from Drive, reduced to the parts the client acts on.
 type APIError struct {

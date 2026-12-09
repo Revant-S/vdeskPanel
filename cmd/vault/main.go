@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"vault/internal/api"
@@ -54,6 +55,14 @@ func describe(err error) string {
 		return "the vault is locked; run vault unlock"
 	case errors.Is(err, api.ErrNewerFormat):
 		return "this vault was written by a newer version of Vault; update first"
+	}
+	// The daemon's message repeats its error code ("api: invalid request: ..."); the rest is
+	// the part meant for the owner.
+	var response *api.ResponseError
+	if errors.As(err, &response) {
+		if code := errors.Unwrap(response); code != nil {
+			return strings.TrimPrefix(response.Message, code.Error()+": ")
+		}
 	}
 	return err.Error()
 }

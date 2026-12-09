@@ -73,6 +73,14 @@ func (c *cli) joinCommand() *cobra.Command {
 func (c *cli) unlockCommand() *cobra.Command {
 	return &cobra.Command{Use: "unlock", Short: "Unlock and mount the vault", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			status, err := c.client.Status(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if status.State == api.StateMounted || status.State == api.StateRestoring {
+				fmt.Fprintln(cmd.OutOrStdout(), "Already unlocked, mounted at", status.MountPoint)
+				return nil
+			}
 			password, err := c.readPassword(cmd, "Vault password: ")
 			if err != nil {
 				return err

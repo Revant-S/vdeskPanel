@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -73,11 +72,7 @@ func (c *Client) callWithPassword(ctx context.Context, path string, query url.Va
 func decodeError(response *http.Response) error {
 	var body ErrorBody
 	json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&body)
-	failure := &ResponseError{StatusCode: response.StatusCode, Code: body.Code, Message: body.Error}
-	if sentinel := sentinelForCode(body.Code); sentinel != nil {
-		return errors.Join(sentinel, failure)
-	}
-	return failure
+	return &ResponseError{StatusCode: response.StatusCode, Code: body.Code, Message: body.Error}
 }
 
 func (c *Client) Status(ctx context.Context) (Status, error) {

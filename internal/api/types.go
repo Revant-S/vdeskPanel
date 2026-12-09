@@ -22,6 +22,7 @@ type Status struct {
 	DeviceName       string           `json:"deviceName"`
 	MountPoint       string           `json:"mountPoint"`
 	Online           bool             `json:"online"`
+	SignInRejected   bool             `json:"signInRejected"`
 	SyncingItems     int              `json:"syncingItems"`
 	NotBackedUpFiles int              `json:"notBackedUpFiles"`
 	NotBackedUpBytes int64            `json:"notBackedUpBytes"`

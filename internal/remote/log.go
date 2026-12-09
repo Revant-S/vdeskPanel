@@ -35,8 +35,8 @@ func (l *Log) GenerateID(ctx context.Context) (string, error) {
 // CreateFile uploads a commit or pack and checks Drive stored exactly those bytes: packing
 // deletes the single commits afterwards, so a damaged pack would lose history for good.
 func (l *Log) CreateFile(ctx context.Context, file journal.LogFile) (bool, error) {
-	created, err := l.Client.CreateSmallFile(ctx, drive.NewFile{ID: file.DriveID, Name: file.Name, ParentID: file.FolderID,
-		Properties: file.Properties}, bytes.NewReader(file.Data), int64(len(file.Data)))
+	created, err := l.upload(ctx, drive.NewFile{ID: file.DriveID, Name: file.Name, ParentID: file.FolderID,
+		Properties: file.Properties}, file.Data)
 	if errors.Is(err, drive.ErrAlreadyExists) {
 		return false, nil
 	}
@@ -44,6 +44,20 @@ func (l *Log) CreateFile(ctx context.Context, file journal.LogFile) (bool, error
 		return false, err
 	}
 	return true, checkStored(ctx, l.Client, created, file.Data)
+}
+
+// upload takes the resumable path for a pack that outgrew a single request, as one that
+// waited out a long outage can.
+func (l *Log) upload(ctx context.Context, spec drive.NewFile, data []byte) (model.RemoteFile, error) {
+	size := int64(len(data))
+	if size <= drive.MaxSmallFileSize {
+		return l.Client.CreateSmallFile(ctx, spec, bytes.NewReader(data), size)
+	}
+	session, err := l.Client.StartResumableUpload(ctx, spec, size)
+	if err != nil {
+		return model.RemoteFile{}, err
+	}
+	return l.Client.ResumeUpload(ctx, session, bytes.NewReader(data), nil)
 }
 
 func checkStored(ctx context.Context, client *drive.Client, created model.RemoteFile, sent []byte) error {
