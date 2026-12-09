@@ -14,7 +14,8 @@ const (
 )
 
 // backupAlert fires once per stretch in which changes stay not backed up while online. Time
-// offline does not count, and the stretch ends when everything is backed up.
+// offline does not count, and the stretch ends when everything is backed up. A rejected
+// sign-in counts as online: the network is fine, and only the owner can fix it.
 type backupAlert struct {
 	delay   time.Duration
 	since   time.Time
@@ -56,10 +57,14 @@ func (s *session) watchBackup(ctx context.Context) error {
 		case <-time.After(backupCheckEvery):
 		}
 		files, bytes, err := s.outgoing.Backlog(ctx)
-		if err != nil || !alert.observe(s.daemon.Now(), files, s.online()) || s.daemon.Notifier == nil {
+		rejected := s.client.SignInRejected()
+		if err != nil || !alert.observe(s.daemon.Now(), files, s.online() || rejected) || s.daemon.Notifier == nil {
 			continue
 		}
 		summary, body := notify.NotBackedUp(files, api.FormatBytes(bytes))
+		if rejected {
+			summary, body = notify.SignInRejected(files, api.FormatBytes(bytes))
+		}
 		if err := s.daemon.Notifier.Notify(ctx, summary, body); err != nil {
 			s.daemon.Logger.Debug("desktop notification", "err", err)
 		}

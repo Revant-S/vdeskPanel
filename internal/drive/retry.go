@@ -31,6 +31,7 @@ func callWithRetry[T any](ctx context.Context, c *Client, bucket *adaptiveBucket
 		cancel()
 		if err == nil {
 			c.noteContact()
+			c.signInRejected.Store(false)
 			return result, nil
 		}
 		err = normalizeError(err)
@@ -58,6 +59,9 @@ func (c *Client) classifyFailure(ctx context.Context, bucket *adaptiveBucket, er
 	if ctx.Err() != nil {
 		return backoff.Permanent(err)
 	}
+	if isSignInRejected(err) {
+		return c.rejectSignIn(err)
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return err
@@ -73,11 +77,19 @@ func (c *Client) classifyFailure(ctx context.Context, bucket *adaptiveBucket, er
 	case apiErr.Status == http.StatusUnauthorized && !*refreshed && c.refresher != nil:
 		*refreshed = true
 		if refreshErr := c.refresher.RefreshToken(ctx); refreshErr != nil {
+			if isSignInRejected(refreshErr) {
+				return c.rejectSignIn(errors.Join(refreshErr, err))
+			}
 			return backoff.Permanent(fmt.Errorf("refresh token: %w", errors.Join(refreshErr, err)))
 		}
 		return err
 	}
 	return backoff.Permanent(err)
+}
+
+func (c *Client) rejectSignIn(err error) error {
+	c.signInRejected.Store(true)
+	return backoff.Permanent(fmt.Errorf("%w: %w", ErrSignInRejected, err))
 }
 
 func normalizeError(err error) error {

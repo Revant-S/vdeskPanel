@@ -62,3 +62,10 @@ func TestHistoryPrintsOpsAndNextPage(t *testing.T) {
 		t.Fatalf("got %q", out.String())
 	}
 }
+
+func TestStatusNamesARejectedSignInInsteadOfOffline(t *testing.T) {
+	got := formatStatus(api.Status{State: api.StateMounted, SignInRejected: true}, time.Now())
+	if !strings.Contains(got, "vault signin") || strings.Contains(got, "Offline") {
+		t.Fatalf("got %q", got)
+	}
+}
