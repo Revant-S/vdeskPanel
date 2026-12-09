@@ -75,17 +75,23 @@ func (e *EndpointConnector) TokenSource(_ context.Context, token *oauth2.Token) 
 	return oauth2.StaticTokenSource(token)
 }
 
-func (e *EndpointConnector) Connect(ctx context.Context, _ oauth2.TokenSource) (*drive.Client, error) {
+func (e *EndpointConnector) Connect(ctx context.Context, tokens oauth2.TokenSource) (*drive.Client, error) {
 	config := e.Config
 	if config.ChunkSize == 0 {
 		config = drive.DefaultConfig()
 	}
 	config.Endpoint, config.UploadEndpoint = e.Endpoint, e.UploadEndpoint
-	client := e.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
+	client := http.Client{}
+	if e.HTTPClient != nil {
+		client = *e.HTTPClient
 	}
-	c, err := drive.NewClient(ctx, config, drive.Deps{HTTPClient: client, Logger: e.Logger, Now: time.Now})
+	// The endpoint ignores the token; sending it still lets tests see a sign-in fail.
+	client.Transport = &oauth2.Transport{Source: tokens, Base: client.Transport}
+	deps := drive.Deps{HTTPClient: &client, Logger: e.Logger, Now: time.Now}
+	if refresher, ok := tokens.(drive.TokenRefresher); ok {
+		deps.TokenRefresher = refresher
+	}
+	c, err := drive.NewClient(ctx, config, deps)
 	if err != nil {
 		return nil, fmt.Errorf("connect to drive endpoint: %w", err)
 	}

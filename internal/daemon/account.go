@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -46,6 +47,13 @@ func (d *Daemon) BeginSignIn(context.Context) (string, error) {
 }
 
 func (d *Daemon) completeSignIn(ctx context.Context, token *oauth2.Token) {
+	if s, err := d.currentSession(); err == nil {
+		if err := d.switchSignIn(ctx, s, token); err == nil {
+			d.Logger.Info("switched to the new Google sign-in")
+			return
+		}
+		d.Logger.Warn("use the new sign-in while mounted; it applies at the next unlock", "err", err)
+	}
 	exists, err := d.vaultOnDrive(ctx, token)
 	if err != nil {
 		d.Logger.Warn("look for an existing vault", "err", err)
@@ -57,6 +65,28 @@ func (d *Daemon) completeSignIn(ctx context.Context, token *oauth2.Token) {
 		d.state = api.StateNeedsSetup
 		d.message = map[bool]string{true: "join", false: "create"}[exists]
 	}
+}
+
+// switchSignIn hands a mounted session a new Google sign-in, once that account is shown to
+// hold this vault.
+func (d *Daemon) switchSignIn(ctx context.Context, s *session, token *oauth2.Token) error {
+	client, err := d.Drive.Connect(ctx, d.Drive.TokenSource(ctx, token))
+	if err != nil {
+		return err
+	}
+	remote, err := d.remoteHeader(ctx, client)
+	if err != nil {
+		return err
+	}
+	if hex.EncodeToString(remote.VaultID[:]) != s.vaultID {
+		return errors.New("this Google account holds a different vault")
+	}
+	store := auth.NewTokenStore(d.Layout.TokenFile, s.keyring)
+	if err := store.Save(token); err != nil {
+		return fmt.Errorf("save Google sign-in: %w", err)
+	}
+	s.tokens.Switch(store.PersistingSource(d.Drive.TokenSource(context.Background(), token)))
+	return nil
 }
 
 func (d *Daemon) vaultOnDrive(ctx context.Context, token *oauth2.Token) (bool, error) {
@@ -109,7 +139,7 @@ func (d *Daemon) CreateVault(ctx context.Context, password []byte, deviceName st
 		keyring.Destroy()
 		return err
 	}
-	return d.startVault(ctx, keyring, token, client, deviceName, restore.RestoreEverything)
+	return d.startVault(ctx, keyring, token, deviceName, restore.RestoreEverything)
 }
 
 func (d *Daemon) JoinVault(ctx context.Context, password []byte, deviceName string, mode api.JoinMode) error {
@@ -135,7 +165,7 @@ func (d *Daemon) JoinVault(ctx context.Context, password []byte, deviceName stri
 	if mode == api.JoinOnDemand {
 		restoreMode = restore.OnDemand
 	}
-	return d.startVault(ctx, keyring, token, client, deviceName, restoreMode)
+	return d.startVault(ctx, keyring, token, deviceName, restoreMode)
 }
 
 func (d *Daemon) signedInClient(ctx context.Context) (*oauth2.Token, *drive.Client, error) {
@@ -151,8 +181,9 @@ func (d *Daemon) signedInClient(ctx context.Context) (*oauth2.Token, *drive.Clie
 
 // startVault finishes create or join: it saves the device name, mode and token, then
 // mounts.
-func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token *oauth2.Token, client *drive.Client, deviceName string, mode restore.Mode) error {
-	if err := auth.NewTokenStore(d.Layout.TokenFile, keyring).Save(token); err != nil {
+func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token *oauth2.Token, deviceName string, mode restore.Mode) error {
+	store := auth.NewTokenStore(d.Layout.TokenFile, keyring)
+	if err := store.Save(token); err != nil {
 		keyring.Destroy()
 		return err
 	}
@@ -167,7 +198,12 @@ func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token 
 		keyring.Destroy()
 		return err
 	}
-	return d.mountSession(ctx, keyring, client, mode)
+	client, tokens, err := d.connect(ctx, store, token)
+	if err != nil {
+		keyring.Destroy()
+		return err
+	}
+	return d.mountSession(ctx, keyring, client, tokens, mode)
 }
 
 func (d *Daemon) Unlock(ctx context.Context, password []byte) error {
@@ -181,6 +217,9 @@ func (d *Daemon) Unlock(ctx context.Context, password []byte) error {
 	d.mu.Unlock()
 	if err := d.unlock(ctx, password); err != nil {
 		d.setState(api.StateLocked, "")
+		if errors.Is(err, drive.ErrSignInRejected) {
+			return fmt.Errorf("%w: Google rejected the sign-in; run vault signin, then vault unlock", api.ErrInvalidRequest)
+		}
 		return err
 	}
 	return nil
@@ -201,7 +240,7 @@ func (d *Daemon) unlock(ctx context.Context, password []byte) error {
 	if err != nil {
 		return err
 	}
-	client, err := d.connectWithStoredToken(ctx, keyring)
+	client, tokens, err := d.connectWithStoredToken(ctx, keyring)
 	if err != nil {
 		keyring.Destroy()
 		return err
@@ -210,27 +249,35 @@ func (d *Daemon) unlock(ctx context.Context, password []byte) error {
 		keyring.Destroy()
 		return err
 	}
-	return d.mountSession(ctx, keyring, client, loadRestoreMode(d.Layout))
+	return d.mountSession(ctx, keyring, client, tokens, loadRestoreMode(d.Layout))
 }
 
 // connectWithStoredToken prefers a sign-in made while locked, which replaces a stored token
 // Google has expired or revoked.
-func (d *Daemon) connectWithStoredToken(ctx context.Context, keyring *crypto.Keyring) (*drive.Client, error) {
+func (d *Daemon) connectWithStoredToken(ctx context.Context, keyring *crypto.Keyring) (*drive.Client, *auth.SwitchableSource, error) {
 	store := auth.NewTokenStore(d.Layout.TokenFile, keyring)
 	d.mu.Lock()
 	token := d.pendingToken
 	d.mu.Unlock()
 	if token != nil {
 		if err := store.Save(token); err != nil {
-			return nil, fmt.Errorf("save Google sign-in: %w", err)
+			return nil, nil, fmt.Errorf("save Google sign-in: %w", err)
 		}
 	} else {
 		var err error
 		if token, err = store.Load(); err != nil {
-			return nil, fmt.Errorf("load Google sign-in: %w", err)
+			return nil, nil, fmt.Errorf("load Google sign-in: %w", err)
 		}
 	}
-	return d.Drive.Connect(ctx, store.PersistingSource(d.Drive.TokenSource(context.Background(), token)))
+	return d.connect(ctx, store, token)
+}
+
+// connect builds a session's Drive client. Its tokens are saved as Google rotates them, and
+// a new sign-in can replace them while the vault stays mounted.
+func (d *Daemon) connect(ctx context.Context, store *auth.TokenStore, token *oauth2.Token) (*drive.Client, *auth.SwitchableSource, error) {
+	tokens := auth.NewSwitchableSource(store.PersistingSource(d.Drive.TokenSource(context.Background(), token)))
+	client, err := d.Drive.Connect(ctx, tokens)
+	return client, tokens, err
 }
 
 // checkRemoteHeader refuses to mount a vault Drive no longer agrees with. Offline, the local
@@ -251,12 +298,13 @@ func (d *Daemon) checkRemoteHeader(ctx context.Context, client *drive.Client, lo
 	return nil
 }
 
-func (d *Daemon) mountSession(ctx context.Context, keyring *crypto.Keyring, client *drive.Client, mode restore.Mode) error {
+func (d *Daemon) mountSession(ctx context.Context, keyring *crypto.Keyring, client *drive.Client, tokens *auth.SwitchableSource, mode restore.Mode) error {
 	session, err := d.openSession(ctx, keyring, client, mode)
 	if err != nil {
 		keyring.Destroy()
 		return err
 	}
+	session.tokens = tokens
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.session, d.state, d.message, d.pendingToken = session, api.StateMounted, "", nil
