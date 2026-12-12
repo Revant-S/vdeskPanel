@@ -95,10 +95,18 @@ func (d *Daemon) resolve(vaultPath string) (*session, model.Entry, error) {
 	return s, entry, nil
 }
 
+// syncCheckWait bounds how long a sync request waits for the vault check after unlock.
+const syncCheckWait = 15 * time.Second
+
 func (d *Daemon) SyncNow(ctx context.Context) error {
 	s, err := d.currentSession()
 	if err != nil {
 		return err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, syncCheckWait)
+	defer cancel()
+	if !s.waitChecked(waitCtx) {
+		return fmt.Errorf("%w: still checking the vault on Drive; sync starts once Drive answers", api.ErrBusy)
 	}
 	if err := s.outgoing.FlushNow(ctx); err != nil {
 		return err

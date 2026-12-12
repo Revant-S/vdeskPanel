@@ -17,7 +17,6 @@ import (
 	"vault/internal/restore"
 	"vault/internal/syncer"
 	"vault/internal/trash"
-	"vault/internal/vaultlayout"
 	"vault/internal/verify"
 	"vault/internal/workspace"
 )
@@ -27,14 +26,11 @@ const moveOutWindow = 10 * time.Second
 func (s *session) openSync(ctx context.Context, restoreMode restore.Mode) error {
 	d := s.daemon
 	cfg, logger := d.config, d.Logger
-	logFolder, err := vaultlayout.EnsureDeviceLogFolder(ctx, s.client, s.folders, d.device)
-	if err != nil {
-		return err
-	}
 	clock := journal.NewClock(d.device, d.Now, lastStamp(ctx, s.index, d.device), nil, logger)
 	proc := procfilter.SystemProc()
 	detector := trash.NewMoveOutDetector(proc, moveOutWindow, d.Now)
 	denied := procfilter.New(proc, cfg.ThumbnailerDenyList)
+	var err error
 	s.workspace, err = workspace.Open(ctx, workspace.Deps{Index: s.index, Cache: s.cache, Names: crypto.NewKeyringNames(s.keyring, rand.Reader),
 		Clock: clock, Random: rand.Reader, Now: d.Now, Logger: logger, DenyRead: denied.Denies, Classify: detector, Reads: detector,
 		DiskFree: workspace.StatFSOf(d.Layout.CacheDir), WantLocal: s.wantLocal},
@@ -44,7 +40,7 @@ func (s *session) openSync(ctx context.Context, restoreMode restore.Mode) error 
 		return err
 	}
 	s.journal = journal.New(journal.Deps{Remote: &remote.Log{Client: s.client}, Store: s.index, Keyring: s.keyring, Codec: s.codec,
-		Clock: clock, Logger: logger}, journal.Config{VaultID: s.vaultID, Device: d.device, DeviceName: cfg.DeviceName, OwnLogFolderID: logFolder})
+		Clock: clock, Logger: logger}, journal.Config{VaultID: s.vaultID, Device: d.device, DeviceName: cfg.DeviceName, OwnLogFolderID: s.logFolder})
 	s.outgoing = syncer.NewOutgoing(syncer.OutgoingDeps{Index: s.index, Cache: s.cache, Workspace: s.workspace,
 		Remote: &remote.Tree{Client: s.client}, Journal: s.journal, Keyring: s.keyring, Random: rand.Reader, Now: d.Now,
 		Logger: logger, OnMovedOut: s.announceMovedOut},
@@ -53,7 +49,7 @@ func (s *session) openSync(ctx context.Context, restoreMode restore.Mode) error 
 				DeleteHold: cfg.DeleteHold.Duration, MaxDeleteHold: cfg.MaxDeleteHold.Duration, MaxBatch: 200}})
 	s.incoming = syncer.NewIncoming(syncer.IncomingDeps{Index: s.index, Source: &remote.Changes{Client: s.client}, Journal: s.journal,
 		Applier: s.workspace, Exclusive: s.outgoing.Exclusive, NotFound: remote.IsNotFound, Now: d.Now, Logger: logger},
-		syncer.IncomingConfig{Device: d.device, LogFolderID: s.folders.Log, OwnLogFolderID: logFolder,
+		syncer.IncomingConfig{Device: d.device, LogFolderID: s.folders.Log, OwnLogFolderID: s.logFolder,
 			ActiveInterval: cfg.Polling.Active.Duration, IdleInterval: cfg.Polling.Idle.Duration, ActivityWindow: cfg.Polling.ActivityWindow.Duration})
 	s.devices = devices.New(devices.Deps{Remote: &remote.Devices{Log: remote.Log{Client: s.client}}, Keyring: s.keyring,
 		Random: rand.Reader, Now: d.Now, Logger: logger}, devices.Config{VaultID: s.vaultID, FolderID: s.folders.Devices})

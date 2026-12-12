@@ -375,7 +375,7 @@ The OAuth client works on any number of devices because `drive.file` access is g
 
 ### Every start after that
 
-The daemon starts locked (systemd user service). The panel shows only a password field. On unlock the daemon decrypts the token and names, catches up on remote changes, then mounts.
+The daemon starts locked (systemd user service). The panel shows only a password field. On unlock the daemon checks the password against the local copy of the header, decrypts the token and names, and mounts at once; it needs no network. The Drive folder IDs are kept in the index, so unlock looks nothing up on Drive. In the background it then compares the header on Drive with the local one. Until that passes, nothing reads or writes the vault's data on Drive: uploads, catch-up, the device record, trash expiry and orphan collection wait, and a lock does not flush. Offline, it retries. If Drive holds a different vault, or none this account can see, the daemon locks again and says why in the status and a notification. A device that has just joined still catches up before its first mount, so the vault does not appear empty.
 
 ## 12. Durability and recovery
 

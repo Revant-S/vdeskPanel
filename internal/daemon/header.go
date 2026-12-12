@@ -21,7 +21,11 @@ func (d *Daemon) remoteHeader(ctx context.Context, client *drive.Client) (crypto
 	if err != nil {
 		return crypto.VaultHeader{}, err
 	}
-	files, err := client.ListChildren(ctx, folders.Vault)
+	return remoteHeaderIn(ctx, client, folders.Vault)
+}
+
+func remoteHeaderIn(ctx context.Context, client *drive.Client, vaultFolderID string) (crypto.VaultHeader, error) {
+	files, err := client.ListChildren(ctx, vaultFolderID)
 	if err != nil {
 		return crypto.VaultHeader{}, err
 	}

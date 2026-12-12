@@ -36,6 +36,10 @@ type session struct {
 	client    *drive.Client
 	tokens    *auth.SwitchableSource
 	folders   vaultlayout.Folders
+	logFolder string
+	// checked closes once the vault on Drive is known to be this one. Nothing reads from or
+	// writes to the vault's data on Drive before then.
+	checked   chan struct{}
 	index     *index.Store
 	cache     *cache.Cache
 	codec     *journal.Codec
@@ -57,34 +61,50 @@ func vaultIDOf(keyring *crypto.Keyring) string {
 	return id
 }
 
+// sessionStart says how a session begins.
+type sessionStart struct {
+	mode restore.Mode
+	// catchUpFirst holds the mount until remote changes are applied, so a vault just joined
+	// does not show up empty.
+	catchUpFirst bool
+	// uncheckedHeader is set at unlock: the vault mounts at once and is compared with the
+	// one on Drive in the background. Create and join have already checked it.
+	uncheckedHeader *crypto.VaultHeader
+}
+
 // openSession builds the unlocked vault and mounts it. On failure everything opened so far
 // is closed again.
-func (d *Daemon) openSession(ctx context.Context, keyring *crypto.Keyring, client *drive.Client, restoreMode restore.Mode) (*session, error) {
-	s := &session{daemon: d, vaultID: vaultIDOf(keyring), keyring: keyring, client: client}
+func (d *Daemon) openSession(ctx context.Context, keyring *crypto.Keyring, client *drive.Client, start sessionStart) (*session, error) {
+	s := &session{daemon: d, vaultID: vaultIDOf(keyring), keyring: keyring, client: client, checked: make(chan struct{})}
+	if start.uncheckedHeader == nil {
+		close(s.checked)
+	}
 	if err := s.openStorage(ctx); err != nil {
 		s.closeStorage()
 		return nil, err
 	}
-	if err := s.openSync(ctx, restoreMode); err != nil {
+	if err := s.openSync(ctx, start.mode); err != nil {
 		s.closeStorage()
 		return nil, err
 	}
-	s.catchUp(ctx)
+	if start.catchUpFirst {
+		s.catchUp(ctx)
+	}
 	if err := s.mountVault(); err != nil {
 		s.closeStorage()
 		return nil, err
 	}
-	s.start()
+	s.start(start.uncheckedHeader)
 	return s, nil
 }
 
 func (s *session) openStorage(ctx context.Context) error {
 	layout, logger := s.daemon.Layout, s.daemon.Logger
 	var err error
-	if s.folders, err = vaultlayout.EnsureFolders(ctx, s.client); err != nil {
+	if s.index, err = index.Open(ctx, layout.IndexFile, crypto.NewIndexSealer(s.keyring, rand.Reader)); err != nil {
 		return err
 	}
-	if s.index, err = index.Open(ctx, layout.IndexFile, crypto.NewIndexSealer(s.keyring, rand.Reader)); err != nil {
+	if err := s.openFolders(ctx); err != nil {
 		return err
 	}
 	content := func(use func(cipher.AEAD) error) error {
@@ -124,18 +144,49 @@ func (s *session) catchUp(ctx context.Context) {
 	}
 }
 
-func (s *session) start() {
+// start runs the workers. Those that read or write the vault's data on Drive wait for the
+// vault check; the restorer fetches only bodies the index already names.
+func (s *session) start(uncheckedHeader *crypto.VaultHeader) {
 	ctx, cancel := context.WithCancel(context.Background())
 	group, ctx := errgroup.WithContext(ctx)
 	s.cancel, s.group = cancel, group
-	group.Go(func() error { return s.outgoing.Run(ctx) })
-	group.Go(func() error { return s.incoming.Run(ctx) })
+	afterCheck := func(run func(context.Context) error) {
+		group.Go(func() error {
+			if !s.waitChecked(ctx) {
+				return nil
+			}
+			return run(ctx)
+		})
+	}
+	if uncheckedHeader != nil {
+		group.Go(func() error { s.checkVault(ctx, *uncheckedHeader); return nil })
+	}
 	group.Go(func() error { return s.restorer.Run(ctx) })
 	group.Go(func() error { return s.workspace.RunInvalidations(ctx) })
-	group.Go(func() error { return s.expireTrashDaily(ctx) })
-	group.Go(func() error { s.publishDevice(ctx); return nil })
 	group.Go(func() error { return s.watchBackup(ctx) })
-	group.Go(func() error { return s.collectOrphansHourly(ctx) })
+	afterCheck(s.outgoing.Run)
+	afterCheck(s.incoming.Run)
+	afterCheck(s.expireTrashDaily)
+	afterCheck(func(ctx context.Context) error { s.publishDevice(ctx); return nil })
+	afterCheck(s.collectOrphansHourly)
+}
+
+func (s *session) waitChecked(ctx context.Context) bool {
+	select {
+	case <-s.checked:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *session) isChecked() bool {
+	select {
+	case <-s.checked:
+		return true
+	default:
+		return false
+	}
 }
 
 // publishDevice writes this device's record. Offline it is retried at the next unlock; the
@@ -167,7 +218,8 @@ func (s *session) expireTrashDaily(ctx context.Context) error {
 }
 
 // close follows the lock order: unmount (lazily if files are held open), flush what is
-// pending, stop every worker, close storage, and only then destroy the keys.
+// pending, stop every worker, close storage, and only then destroy the keys. Before the
+// vault check passes nothing is flushed; it stays queued for the next unlock.
 func (s *session) close(ctx context.Context) {
 	logger := s.daemon.Logger
 	if s.mount != nil {
@@ -178,8 +230,10 @@ func (s *session) close(ctx context.Context) {
 			}
 		}
 	}
-	if err := s.outgoing.Drain(ctx, s.daemon.config.LockFlushTimeout.Duration); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		logger.Warn("flush before lock", "err", err)
+	if s.isChecked() {
+		if err := s.outgoing.Drain(ctx, s.daemon.config.LockFlushTimeout.Duration); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			logger.Warn("flush before lock", "err", err)
+		}
 	}
 	if s.cancel != nil {
 		s.cancel()

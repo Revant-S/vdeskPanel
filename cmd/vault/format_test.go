@@ -69,3 +69,10 @@ func TestStatusNamesARejectedSignInInsteadOfOffline(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestStatusSaysWhyTheVaultLocked(t *testing.T) {
+	got := formatStatus(api.Status{State: api.StateLocked, Message: "the vault on Drive is not the one this device belongs to"}, time.Now())
+	if !strings.Contains(got, "Locked because the vault on Drive is not the one") {
+		t.Fatalf("got %q", got)
+	}
+}

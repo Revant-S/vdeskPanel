@@ -16,6 +16,9 @@ import (
 func formatStatus(status api.Status, now time.Time) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "State: %s\n", status.State)
+	if status.State == api.StateLocked && status.Message != "" {
+		fmt.Fprintf(&out, "Locked because %s\n", status.Message)
+	}
 	if status.State == api.StateMounted || status.State == api.StateRestoring {
 		fmt.Fprintf(&out, "Mounted at %s\n", status.MountPoint)
 		fmt.Fprintln(&out, backupLine(status, now))
