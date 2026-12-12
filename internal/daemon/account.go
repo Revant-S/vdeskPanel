@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -139,7 +138,7 @@ func (d *Daemon) CreateVault(ctx context.Context, password []byte, deviceName st
 		keyring.Destroy()
 		return err
 	}
-	return d.startVault(ctx, keyring, token, deviceName, restore.RestoreEverything)
+	return d.startVault(ctx, keyring, token, deviceName, sessionStart{mode: restore.RestoreEverything})
 }
 
 func (d *Daemon) JoinVault(ctx context.Context, password []byte, deviceName string, mode api.JoinMode) error {
@@ -165,7 +164,7 @@ func (d *Daemon) JoinVault(ctx context.Context, password []byte, deviceName stri
 	if mode == api.JoinOnDemand {
 		restoreMode = restore.OnDemand
 	}
-	return d.startVault(ctx, keyring, token, deviceName, restoreMode)
+	return d.startVault(ctx, keyring, token, deviceName, sessionStart{mode: restoreMode, catchUpFirst: true})
 }
 
 func (d *Daemon) signedInClient(ctx context.Context) (*oauth2.Token, *drive.Client, error) {
@@ -181,7 +180,7 @@ func (d *Daemon) signedInClient(ctx context.Context) (*oauth2.Token, *drive.Clie
 
 // startVault finishes create or join: it saves the device name, mode and token, then
 // mounts.
-func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token *oauth2.Token, deviceName string, mode restore.Mode) error {
+func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token *oauth2.Token, deviceName string, start sessionStart) error {
 	store := auth.NewTokenStore(d.Layout.TokenFile, keyring)
 	if err := store.Save(token); err != nil {
 		keyring.Destroy()
@@ -194,7 +193,7 @@ func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token 
 			return err
 		}
 	}
-	if err := saveRestoreMode(d.Layout, mode); err != nil {
+	if err := saveRestoreMode(d.Layout, start.mode); err != nil {
 		keyring.Destroy()
 		return err
 	}
@@ -203,7 +202,7 @@ func (d *Daemon) startVault(ctx context.Context, keyring *crypto.Keyring, token 
 		keyring.Destroy()
 		return err
 	}
-	return d.mountSession(ctx, keyring, client, tokens, mode)
+	return d.mountSession(ctx, keyring, client, tokens, start)
 }
 
 func (d *Daemon) Unlock(ctx context.Context, password []byte) error {
@@ -245,11 +244,7 @@ func (d *Daemon) unlock(ctx context.Context, password []byte) error {
 		keyring.Destroy()
 		return err
 	}
-	if err := d.checkRemoteHeader(ctx, client, header); err != nil {
-		keyring.Destroy()
-		return err
-	}
-	return d.mountSession(ctx, keyring, client, tokens, loadRestoreMode(d.Layout))
+	return d.mountSession(ctx, keyring, client, tokens, sessionStart{mode: loadRestoreMode(d.Layout), uncheckedHeader: &header})
 }
 
 // connectWithStoredToken prefers a sign-in made while locked, which replaces a stored token
@@ -280,26 +275,8 @@ func (d *Daemon) connect(ctx context.Context, store *auth.TokenStore, token *oau
 	return client, tokens, err
 }
 
-// checkRemoteHeader refuses to mount a vault Drive no longer agrees with. Offline, the local
-// copy is trusted and the check is skipped.
-func (d *Daemon) checkRemoteHeader(ctx context.Context, client *drive.Client, local crypto.VaultHeader) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	remote, err := d.remoteHeader(ctx, client)
-	switch {
-	case errors.Is(err, crypto.ErrUnsupportedFormat):
-		return api.ErrNewerFormat
-	case err != nil:
-		d.Logger.Warn("could not check the vault header on Drive", "err", err)
-		return nil
-	case remote.VaultID != local.VaultID || !bytes.Equal(remote.WrappedMasterKey, local.WrappedMasterKey):
-		return fmt.Errorf("%w: the vault on Drive is not the one this device belongs to", api.ErrInvalidRequest)
-	}
-	return nil
-}
-
-func (d *Daemon) mountSession(ctx context.Context, keyring *crypto.Keyring, client *drive.Client, tokens *auth.SwitchableSource, mode restore.Mode) error {
-	session, err := d.openSession(ctx, keyring, client, mode)
+func (d *Daemon) mountSession(ctx context.Context, keyring *crypto.Keyring, client *drive.Client, tokens *auth.SwitchableSource, start sessionStart) error {
+	session, err := d.openSession(ctx, keyring, client, start)
 	if err != nil {
 		keyring.Destroy()
 		return err
@@ -312,9 +289,15 @@ func (d *Daemon) mountSession(ctx context.Context, keyring *crypto.Keyring, clie
 }
 
 func (d *Daemon) Lock(ctx context.Context) error {
+	return d.lock(ctx, "")
+}
+
+// lock closes the session once, however many callers ask at the same time, and leaves the
+// reason for status.
+func (d *Daemon) lock(ctx context.Context, reason string) error {
 	d.mu.Lock()
 	session := d.session
-	if session == nil {
+	if session == nil || d.state == api.StateLocking {
 		d.mu.Unlock()
 		return nil
 	}
@@ -323,7 +306,7 @@ func (d *Daemon) Lock(ctx context.Context) error {
 	session.close(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.session, d.state = nil, api.StateLocked
+	d.session, d.state, d.message = nil, api.StateLocked, reason
 	return nil
 }
 
