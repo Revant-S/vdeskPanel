@@ -27,6 +27,7 @@ type Deps struct {
 	Drive     DriveConnector
 	Notifier  Notifier
 	Hardening secret.HardeningReport
+	DiskSwap  func() bool
 	Now       func() time.Time
 	Logger    *slog.Logger
 }
@@ -52,6 +53,9 @@ func New(deps Deps, cfg config.Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	if deps.DiskSwap == nil {
+		deps.DiskSwap = secret.DiskSwapActive
+	}
 	d := &Daemon{Deps: deps, config: cfg, device: device, state: api.StateNeedsSignIn}
 	if _, err := os.Stat(deps.Layout.VaultHeaderFile); err == nil {
 		d.state = api.StateLocked
@@ -62,7 +66,7 @@ func New(deps Deps, cfg config.Config) (*Daemon, error) {
 func (d *Daemon) Status(ctx context.Context) (api.Status, error) {
 	d.mu.Lock()
 	status := api.Status{State: d.state, DeviceName: d.config.DeviceName, MountPoint: d.config.MountPoint,
-		KeysMaySwap: d.Hardening.KeysMaySwap(), Message: d.message, VaultExists: d.state != api.StateNeedsSignIn && d.state != api.StateNeedsSetup}
+		KeysMaySwap: d.Hardening.KeysMaySwap(d.DiskSwap()), Message: d.message, VaultExists: d.state != api.StateNeedsSignIn && d.state != api.StateNeedsSetup}
 	session := d.session
 	d.mu.Unlock()
 	if session != nil {

@@ -10,8 +10,9 @@ type HardeningReport struct {
 	AllMemoryLocked bool
 }
 
-func (r *HardeningReport) KeysMaySwap() bool {
-	return !r.AllMemoryLocked
+// KeysMaySwap is true when unlocked memory could be paged out to disk-backed swap.
+func (r *HardeningReport) KeysMaySwap(diskSwap bool) bool {
+	return !r.AllMemoryLocked && diskSwap
 }
 
 // HardenProcess stops core dumps and ptrace-style reads. It locks all memory only when that

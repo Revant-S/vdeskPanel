@@ -65,7 +65,8 @@ func run(opts options) error {
 	if err != nil {
 		return err
 	}
-	deps := daemon.Deps{Layout: layout, Drive: connector, Hardening: hardening, Now: time.Now, Logger: logger}
+	deps := daemon.Deps{Layout: layout, Drive: connector, Hardening: hardening, DiskSwap: secret.DiskSwapActive,
+		Now: time.Now, Logger: logger}
 	if desktop, err := notify.ConnectSessionBus(); err == nil {
 		deps.Notifier = desktop
 	} else {

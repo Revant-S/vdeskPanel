@@ -22,7 +22,7 @@ func TestHardenProcessDisablesDumpsInChild(t *testing.T) {
 		if dumpable != 0 || core.Cur != 0 || core.Max != 0 {
 			t.Fatalf("dumpable=%d core=%+v", dumpable, core)
 		}
-		if report.KeysMaySwap() == memlockUnlimited() {
+		if report.KeysMaySwap(true) == memlockUnlimited() {
 			t.Fatalf("report %+v inconsistent with memlock limit", report)
 		}
 		return

@@ -175,3 +175,22 @@ func waitForState(t *testing.T, d *Daemon, vaultPath string, want api.FileState)
 	}
 	t.Fatalf("%s never reached state %s", vaultPath, want)
 }
+
+func TestStatusWarnsOfSwapOnlyWhenSwapIsOnDisk(t *testing.T) {
+	for _, diskSwap := range []bool{false, true} {
+		home := t.TempDir()
+		layout, err := config.HomeLayout(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := New(Deps{Layout: layout, DiskSwap: func() bool { return diskSwap }, Now: time.Now,
+			Logger: slog.New(slog.DiscardHandler)}, config.Defaults(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, _ := d.Status(context.Background())
+		if status.KeysMaySwap != diskSwap {
+			t.Fatalf("disk swap %v: KeysMaySwap = %v", diskSwap, status.KeysMaySwap)
+		}
+	}
+}
