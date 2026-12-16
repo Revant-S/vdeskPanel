@@ -2,6 +2,7 @@ package index
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,17 +80,19 @@ func (t *Tx) RescheduleOp(seq int64, attempts int, nextAttempt time.Time) error 
 	return nil
 }
 
+// SQLite caps bound variables per statement (32,766), and one batch can name more ops than that.
+const opsPerStatement = 500
+
 func (t *Tx) updateOps(statement string, seqs []int64, leading ...any) error {
-	if len(seqs) == 0 {
-		return nil
-	}
-	args := leading
-	for _, seq := range seqs {
-		args = append(args, seq)
-	}
-	placeholders := "(" + strings.TrimSuffix(strings.Repeat("?,", len(seqs)), ",") + ")"
-	if _, err := t.exec(statement+placeholders, args...); err != nil {
-		return fmt.Errorf("update ops: %w", err)
+	for chunk := range slices.Chunk(seqs, opsPerStatement) {
+		args := append(slices.Clone(leading), make([]any, 0, len(chunk))...)
+		for _, seq := range chunk {
+			args = append(args, seq)
+		}
+		placeholders := "(" + strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + ")"
+		if _, err := t.exec(statement+placeholders, args...); err != nil {
+			return fmt.Errorf("update ops: %w", err)
+		}
 	}
 	return nil
 }
