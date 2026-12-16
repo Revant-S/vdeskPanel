@@ -344,3 +344,34 @@ type plainSealer struct{}
 
 func (*plainSealer) Seal(_, plaintext []byte) ([]byte, error) { return plaintext, nil }
 func (*plainSealer) Open(_, sealed []byte) ([]byte, error)    { return sealed, nil }
+
+// SQLite allows 32,766 variables per statement; a batch that folds a deleted tree can name more ops.
+func TestBatchOpsBeyondSQLiteVariableLimit(t *testing.T) {
+	store := openTestStore(t, filepath.Join(t.TempDir(), "index.db"), &plainSealer{})
+	const total = 40000
+	var seqs []int64
+	update(t, store, func(tx *Tx) error {
+		for i := int64(1); i <= total; i++ {
+			seq, err := tx.AppendOp(PendingOp{ObjectID: "aa", Kind: "attr", Stamp: stamp(i)})
+			if err != nil {
+				return err
+			}
+			seqs = append(seqs, seq)
+		}
+		return tx.AssignBatch(seqs, "batch-big")
+	})
+	view(t, store, func(tx *Tx) error {
+		batched, err := tx.OpsOfBatch("batch-big")
+		if err != nil || len(batched) != total {
+			t.Fatalf("batched=%d err=%v", len(batched), err)
+		}
+		return nil
+	})
+	update(t, store, func(tx *Tx) error { return tx.DeleteOps(seqs) })
+	view(t, store, func(tx *Tx) error {
+		if count, _ := tx.CountPendingOps(); count != 0 {
+			t.Fatalf("count = %d", count)
+		}
+		return nil
+	})
+}
