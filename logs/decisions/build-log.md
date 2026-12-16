@@ -505,3 +505,9 @@ Not fixed here: the purge Drive refuses with `403 appNotAuthorizedToChild` (the 
 - **Kept the Argon2id cost** (3 passes, 256 MiB). It is the protection if the header leaks, and lowering it saves under a second.
 - A rejected sign-in no longer fails unlock (the stored folder IDs mean no Drive call is made). The vault mounts, status says "run vault signin", and a sign-in while mounted lets the check pass.
 - Tests: unlock with the network unplugged mounts and uploads once plugged in; a replaced header on Drive locks with the reason and with no non-GET request in between; unlock makes at most 3 listings; an edit on B made before catch-up, against A's newer version, ends with B's version on both devices and A's in the trash.
+
+## Uploads stuck on SQLite's variable limit
+
+2026-12-16, branch `fix/sql-variable-limit`. From 18:05 every sync batch on A failed with `update ops: SQL logic error: too many SQL variables`, about every 2 s, and nothing uploaded (6,938 files, 383 MB behind; 37,527 pending ops, mostly creates, deletes and attr changes of a tree made and removed). A batch is capped at 200 net ops, but `persistNewBatch` assigns every raw op seq it folds, including the subsumed children of a deleted folder, in one `UPDATE … WHERE seq IN (…)`. That passed SQLite's 32,766-variable limit, the transaction rolled back, and the same batch formed again on retry. `updateOps` (used by `AssignBatch` and `DeleteOps`) now runs in chunks of 500 seqs; both callers hold a single transaction, so a batch is still assigned all or nothing. Regression test with 40,000 ops. Re-forming the failed batch every 2 s over 37k ops is the likely cause of vaultd's 2.3 GB RSS (5.6 GB peak) and an hour of CPU.
+
+Not fixed here: vaultd gets RLIMIT_MEMLOCK of about 1.9 GB although the unit asks for `LimitMEMLOCK=infinity`, so `mlockall` fails and status warns that keys could reach swap.
