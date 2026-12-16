@@ -100,7 +100,7 @@ Each file and folder name is encrypted with the `name` subkey and a random nonce
 
 1. The panel collects the password and sends it to the daemon over the local socket, then zeroes its buffer.
 2. The daemon derives keys, zeroes the password, and keeps only the subkeys.
-3. Key memory is locked with `mlock`, the process sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0, so keys never reach swap or a core dump.
+3. Key memory is locked with `mlock`, the process sets `PR_SET_DUMPABLE` to 0 and `RLIMIT_CORE` to 0, so keys never reach swap or a core dump. Ciphers and decrypted data still pass through ordinary memory, so the whole process is locked with `mlockall` only when `RLIMIT_MEMLOCK` is unlimited (or `lock_all_memory` is set); under a finite limit a failed allocation would kill the Go runtime. Otherwise `vault status` warns that keys could reach swap, but only while a disk-backed swap area is active: zram swap stays in RAM and does not count.
 4. Lock (panel button, or daemon stop) unmounts the vault and wipes every key buffer.
 5. Nothing derived from the password is ever written to disk or to the system keyring.
 
